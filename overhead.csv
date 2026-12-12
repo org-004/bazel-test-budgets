@@ -1,0 +1,10 @@
+case,observer,runs,median_wall_ms,median_cpu_ms,median_maxrss_KiB,median_inblock,median_oublock,median_voluntary_switches,median_involuntary_switches
+near,none,3,1003.309,1.069,1320.0,0.0,0.0,2.0,0.0
+near,2ms,3,1007.047,14.061,1320.0,0.0,8.0,410.0,0.0
+near,500ms,3,1006.989,2.445,1320.0,0.0,8.0,6.0,0.0
+noop,none,30,0.214,0.177,1160.0,0.0,0.0,1.0,0.0
+noop,2ms,30,0.51,0.481,1268.0,0.0,0.0,3.0,0.0
+noop,500ms,30,0.503,0.473,1268.0,0.0,0.0,3.0,0.0
+idle,none,5,1005.801,1.071,1320.0,0.0,0.0,2.0,0.0
+idle,2ms,5,1005.076,1.978,1320.0,0.0,0.0,4.0,0.0
+idle,500ms,5,1005.206,2.044,1332.0,0.0,0.0,4.0,0.0

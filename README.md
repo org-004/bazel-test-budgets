@@ -69,6 +69,8 @@ on success. Wall time covers execution after preflight, excluding the build.
 
 ## Observer overhead
 
+[Download the measured medians](overhead.csv) across 114 sandbox runs.
+
 Run `./profile` for the current observer. To compare the former 2 ms
 minimum and 200 ms early wakeup, build the previous observer first.
 
