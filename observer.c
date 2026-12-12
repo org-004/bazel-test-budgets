@@ -110,14 +110,14 @@ int main(int argc, char **argv) {
         _exit(127);
     }
 
-    // Wake immediately on exit. Far from the limit, avoid periodic reads
-    // until the configured CPU rate brings us within two 100 ms quota periods.
+    // Wait for exit or the projected exhaustion time at full quota.
+    // The 500 ms floor limits wakeups. Final accounting still checks every exit.
     struct pollfd child = {.fd = syscall(SYS_pidfd_open, pid, 0), .events = POLLIN};
     if (child.fd < 0) fail("pidfd_open");
     long used = counter(stats, "usage_usec ");
     while (used <= budget) {
-        long delay = (budget - used) / (1000 * limit->cores) - 200;
-        int ready = poll(&child, 1, delay > 2 ? delay : 2);
+        long delay = (budget - used) / (1000 * limit->cores);
+        int ready = poll(&child, 1, delay > 500 ? delay : 500);
         if (ready > 0) break;
         if (ready < 0 && errno != EINTR) fail("poll");
         used = counter(stats, "usage_usec ");

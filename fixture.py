@@ -15,6 +15,8 @@ if case == "paced":
     for _ in range(40):
         burn(0.01)
         time.sleep(0.14)
+elif case == "late_success":
+    burn(0.26)
 elif case == "baseline":
     burn(0.4)
 elif case == "hang":
@@ -24,7 +26,7 @@ elif case == "sleeping":
 elif case in ("cpu_over", "medium_cpu"):
     for _ in range(2):
         if not os.fork():
-            burn(2.7)
+            burn(3.25)
             os._exit(0)
     for _ in range(2):
         assert os.wait()[1] == 0

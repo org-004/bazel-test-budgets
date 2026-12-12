@@ -58,3 +58,9 @@ cc_binary(
     srcs = ["measure.c"],
     tags = ["manual"],
 )
+
+fixture_test(
+    name = "late_success",
+    size = "small",
+    tags = ["manual"],
+)

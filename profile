@@ -10,10 +10,15 @@ from pathlib import Path
 root = Path(__file__).resolve().parent
 os.chdir(root)
 subprocess.run(["bazel", "--batch", "build", "//:measure", "//:observer"], check=True)
-print("test observer n median_wall_ms median_cpu_ms median_maxrss_KiB", flush=True)
-for case, n in [("noop", 30), ("idle", 5)]:
+print(
+    "test observer n median_wall_ms median_cpu_ms median_maxrss_KiB inblock oublock voluntary involuntary",
+    flush=True,
+)
+for case, n in [("near", 3), ("noop", 30), ("idle", 5)]:
     for observer in ["none", *sys.argv[1:], "bazel-bin/observer"]:
         cmd = [str(root / "bazel-bin/measure")]
+        if case == "near":
+            cmd.append("--near")
         if observer != "none":
             cmd.append(str(Path(observer).resolve(strict=True)))
         run = subprocess.run(
@@ -22,7 +27,7 @@ for case, n in [("noop", 30), ("idle", 5)]:
                 "--run_under=" + " ".join(cmd),
                 "--jobs=1",
                 f"--runs_per_test={n}",
-                "//:" + case,
+                "//:idle" if case == "near" else "//:" + case,
             ],
             text=True,
             stdout=subprocess.PIPE,

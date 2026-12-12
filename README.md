@@ -40,7 +40,8 @@ outside the sandbox. The observer requires a read-only cgroup mount inside.
 Use `./test` for enforcement. Plain `bazel test` omits the observer.
 
 The benchmark expects Bazel exit 3 because three targets deliberately fail.
-It checks all eight outcomes and selected measurements, then returns zero
+A second invocation checks a successful child that finishes over budget
+between polls. The benchmark checks all nine outcomes and returns zero
 on success. Wall time covers execution after preflight, excluding the build.
 
 ## Failure modes
@@ -52,8 +53,9 @@ on success. Wall time covers execution after preflight, excluding the build.
   naming convention. Parent cgroups can impose tighter constraints.
 - The observer waits on a process file descriptor for immediate exit
   notification. It schedules CPU checks from the remaining budget and
-  configured core quota, allowing two 100 ms periods for bursts. Within
-  that margin it polls every 2 ms. Aggregate CPU includes sandbox setup
+  configured core quota. The timeout is the larger of 500 ms and the
+  remaining CPU time divided by the number of cores. The minimum wait
+  affects termination latency only. Aggregate CPU includes sandbox setup
   and the observer itself. It signals the test process group on overrun
   and checks CPU again on exit. Polling can overshoot. Detached workers can
   escape the signal, so final cleanup relies on Bazel's sandbox.
@@ -67,31 +69,39 @@ on success. Wall time covers execution after preflight, excluding the build.
 
 ## Observer overhead
 
-Run `./profile` to compare unwrapped and observed tests. To include the
-previous implementation, run the following from this checkout. Keep the
-comparison script in the workspace because the sandbox hides host /tmp.
+Run `./profile` for the current observer. To compare the former 2 ms
+minimum and 200 ms early wakeup, build the previous observer first.
 
 ```sh
-git show 4136790:budget.py > previous.py
-chmod +x previous.py
-./profile previous.py
+git show b6b5216:observer.c | cc -x c - -o prior
+./profile prior
 ```
 
-[measure.c](measure.c) times fork to exit inside each fresh Linux sandbox.
-It uses wait4 for child tree CPU time and the largest individual process's
-peak RSS. This excludes the harness, Bazel analysis, compilation and sandbox
-setup. RSS is not aggregate cgroup memory. The no-op uses /bin/true and the
-idle case sleeps for one second. Results below are medians on the same VM.
-The difference between each wrapped and unwrapped median estimates overhead.
+[measure.c](measure.c) uses wait4 to measure the child tree inside a fresh
+sandbox. No-op runs /bin/true. Idle sleeps one second. Near sleeps the same
+second after the harness consumes 4.81 CPU-seconds of a five-second budget.
+Measurements exclude this preparation, compilation and sandbox setup.
+Each row reports medians on Debian 13 arm64. Subtract the unwrapped median
+for an estimate of overhead. Small samples are sensitive to scheduling.
 
-| Case | Observer | Runs | Wall ms | CPU ms | Peak RSS KiB |
-| --- | --- | ---: | ---: | ---: | ---: |
-| noop | none | 30 | 0.216 | 0.182 | 1160.0 |
-| noop | Python | 30 | 32.741 | 12.262 | 11316.0 |
-| noop | C | 30 | 0.474 | 0.465 | 1268.0 |
-| idle | none | 5 | 1002.074 | 1.214 | 1316.0 |
-| idle | Python | 5 | 1040.612 | 39.345 | 11316.0 |
-| idle | C | 5 | 1006.349 | 2.063 | 1320.0 |
+| Case | Observer | Runs | Wall ms | CPU ms | Peak RSS KiB | Blocks in | Blocks out | Voluntary switches | Involuntary switches |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| near | none | 3 | 1003.309 | 1.069 | 1320.0 | 0.0 | 0.0 | 2.0 | 0.0 |
+| near | 2 | ms | 3 | 1007.047 | 14.061 | 1320.0 | 0.0 | 8.0 | 410.0 | 0.0 |
+| near | 500 | ms | 3 | 1006.989 | 2.445 | 1320.0 | 0.0 | 8.0 | 6.0 | 0.0 |
+| noop | none | 30 | 0.214 | 0.177 | 1160.0 | 0.0 | 0.0 | 1.0 | 0.0 |
+| noop | 2 | ms | 30 | 0.51 | 0.481 | 1268.0 | 0.0 | 0.0 | 3.0 | 0.0 |
+| noop | 500 | ms | 30 | 0.503 | 0.473 | 1268.0 | 0.0 | 0.0 | 3.0 | 0.0 |
+| idle | none | 5 | 1005.801 | 1.071 | 1320.0 | 0.0 | 0.0 | 2.0 | 0.0 |
+| idle | 2 | ms | 5 | 1005.076 | 1.978 | 1320.0 | 0.0 | 0.0 | 4.0 | 0.0 |
+| idle | 500 | ms | 5 | 1005.206 | 2.044 | 1332.0 | 0.0 | 0.0 | 4.0 | 0.0 |
+
+Peak RSS is the largest individual process peak. Voluntary context switches
+include blocking waits. They help show polling cost, but cannot count hardware
+interrupts. Linux [block accounting](https://github.com/torvalds/linux/blob/v6.12/include/linux/task_io_accounting_ops.h)
+uses 512-byte units. A report appended to the test log can dirty a page.
+Block charges depend on caching and writeback and do not measure physical
+disk traffic. Reading cpu.stat fetches kernel counters from a virtual file.
 
 ## VM measurements
 
@@ -99,17 +109,19 @@ Medians of three runs per target. See [raw measurements](results.jsonl).
 
 | Target | Wall s | CPU s | Peak MiB | Result |
 | --- | ---: | ---: | ---: | --- |
-| `//:baseline` | 0.410 | 0.419 | 5.62 | PASS |
-| `//:paced` | 6.067 | 0.421 | 5.55 | PASS |
-| `//:sleeping` | 6.013 | 0.022 | 5.59 | PASS |
-| `//:cpu_over` | 4.981 | 5.002 | 6.35 | CPU |
-| `//:medium_cpu` | 2.722 | 5.418 | 6.20 | PASS |
-| `//:memory_over` | 0.022 | 0.028 | 256.00 | MEMORY |
-| `//:medium_memory` | 0.016 | 0.025 | 294.52 | PASS |
-| `//:ordinary_failure` | 0.006 | 0.017 | 6.12 | FAIL |
+| `//:late_success` | 0.268 | 5.084 | 4.61 | CPU |
+| `//:baseline` | 0.418 | 0.417 | 5.77 | PASS |
+| `//:paced` | 6.068 | 0.420 | 6.25 | PASS |
+| `//:sleeping` | 6.011 | 0.018 | 5.84 | PASS |
+| `//:cpu_over` | 5.025 | 5.057 | 6.39 | CPU |
+| `//:medium_cpu` | 3.265 | 6.521 | 6.23 | PASS |
+| `//:memory_over` | 0.041 | 0.035 | 256.00 | MEMORY |
+| `//:medium_memory` | 0.073 | 0.076 | 293.30 | PASS |
+| `//:ordinary_failure` | 0.008 | 0.015 | 5.71 | FAIL |
 
-The paced case adds sleeps to the baseline work. Two workers each requesting
-2.7 CPU-seconds exceed the small budget and finish under medium. The memory
+The late_success fixture starts with about 190 ms left and burns 260 ms.
+The child exits zero before the first timer expires. The final cpu.stat
+read must still fail the test. Two workers each requesting 3.25 CPU-seconds
+trigger active termination under small and finish under medium. The memory
 fixture holds 144 MiB in the parent and allocates another 144 MiB in a child.
-The parent returns success even if the child dies. The observer caught the
-OOM kill in all three small runs. The medium runs completed without a kill.
+The observer detects OOM even when the parent ignores the worker's death.

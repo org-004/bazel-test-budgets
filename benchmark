@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Check observed results, including the three deliberately failing targets."""
+"""Check observed results, including deliberate CPU, OOM and test failures."""
 
 import json
 import subprocess
@@ -18,9 +18,9 @@ expected = {
 }
 
 
-def check():
+def run(*args):
     result = subprocess.run(
-        ["./test", "//..."],
+        ["./test", *args],
         check=False,
         cwd=Path(__file__).resolve().parent,
         stdout=subprocess.PIPE,
@@ -32,8 +32,23 @@ def check():
         if line.startswith("BUDGET {"):
             row = json.loads(line[7:])
             rows[row["target"].split(":")[-1]] = row
-    if result.returncode != 3 or {k: v["outcome"] for k, v in rows.items()} != expected:
+    if result.returncode != 3:
         sys.exit(result.stdout)
+    return rows
+
+
+def check():
+    rows = run("//...")
+    if {k: v["outcome"] for k, v in rows.items()} != expected:
+        sys.exit(str(rows))
+    # Start the observer with only ~190 ms left. The child should finish
+    # above budget before the first 500 ms timeout.
+    observer = Path(__file__).resolve().parent / "bazel-bin/observer"
+    late = run(f"--run_under=//:measure --near {observer}", "//:late_success")[
+        "late_success"
+    ]
+    if late["exit"] != 0 or late["outcome"] != "CPU" or late["cpu_s"] <= 5:
+        sys.exit(str(late))
     fast, slow = rows["baseline"], rows["paced"]
     if not (
         slow["wall_s"] > 5
@@ -46,7 +61,8 @@ def check():
         and rows["memory_over"]["exit"] == 0
         and rows["ordinary_failure"]["exit"] == 7
     ):
-        sys.exit(result.stdout)
+        sys.exit(str(rows))
+    print(json.dumps(late), flush=True)
     for name in expected:
         print(json.dumps(rows[name]), flush=True)
 
