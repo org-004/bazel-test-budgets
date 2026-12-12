@@ -1,0 +1,5 @@
+case,observer,runs,median_wall_ms,median_cpu_ms,median_maxrss_KiB,median_inblock,median_oublock,median_voluntary_switches,median_involuntary_switches
+noop,none,60,0.211,0.18,1160.0,0.0,0.0,1.0,0.0
+noop,C++20,60,0.728,0.706,3252.0,0.0,0.0,3.0,0.0
+noop,lean C++20,60,0.47,0.444,1268.0,0.0,0.0,3.0,0.0
+noop,C,60,0.467,0.449,1308.0,0.0,0.0,3.0,0.0

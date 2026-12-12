@@ -1,0 +1,6 @@
+#!/bin/bash
+# Check enforcement and overhead on a delegated Linux host.
+set -euo pipefail
+cd "$(dirname "$0")"
+./benchmark
+exec ./profile --check

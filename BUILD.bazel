@@ -35,7 +35,11 @@ fixture_test(
 
 cc_binary(
     name = "observer",
-    srcs = ["observer.c"],
+    srcs = ["observer.cc"],
+    copts = [
+        "-std=c++20",
+        "-fno-exceptions",
+    ],
     visibility = ["//visibility:public"],
 )
 

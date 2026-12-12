@@ -1,7 +1,7 @@
 # Bazel test budgets on Linux
 
 Bazel creates a cgroup for each Linux sandbox and enforces the memory limit
-and CPU rate. A [read-only observer](observer.c) runs inside the sandbox via
+and CPU rate. A [read-only observer](observer.cc) runs inside the sandbox via
 `--run_under`. It checks the kernel settings before launching the test,
 enforces a cumulative CPU budget and checks for OOM kills before returning.
 
@@ -20,13 +20,13 @@ in sync with intentional policy changes.
 The public executable target is `@test_budgets//:observer`. Import this module
 with a pinned Bzlmod override and pass that label to `--run_under`. Copy the
 resource flags from [.bazelrc](.bazelrc) into the consuming workspace. Bazel
-does not load a dependency’s rc file. The observer builds with the Linux C toolchain and requires pidfd_open.
+does not load a dependency’s rc file. The observer builds with the Linux C++20 toolchain and requires pidfd_open.
 
 ## Try it
 
 Tested on Debian 13 arm64, Linux 6.12 and Bazel 9.3.0. Requires Linux sandbox
 support, systemd with DelegateSubgroup, cgroup v2 with CPU and memory
-controllers, Python 3, Bazelisk on the system PATH and sudo access.
+controllers, Python 3.10+, Bazelisk on the system PATH and sudo access.
 
 ```sh
 ./test //:baseline
@@ -67,9 +67,42 @@ on success. Wall time covers execution after preflight, excluding the build.
   tests and does not cover remote execution, containers or aggregation across
   shards and retries. Experimental flags can change across Bazel versions.
 
+## Performance acceptance test
+
+Run `./acceptance` before releasing a change. It checks all nine enforcement
+cases and runs `./profile --check`. The latter can also run independently.
+It builds with `-c opt`, disables test caching and runs one job at a time.
+It fails on a missing observation or when the difference between wrapped
+and unwrapped medians exceeds any ceiling below.
+
+| Workload | Runs per variant | Maximum added cost |
+| --- | ---: | --- |
+| No-op | 30 | 0.60 ms CPU, 1.50 ms elapsed, 1,024 KiB peak RSS |
+| One second asleep near the CPU limit | 3 | 8 ms CPU, 20 voluntary context switches |
+
+These ceilings allow headroom over the Debian 13 arm64 measurements.
+The memory check catches the extra runtime libraries seen in the first
+C++20 build. The near-limit check catches aggressive timer polling.
+Use a quiet host for comparisons. The test needs delegated cgroups and
+runs outside the normal Bazel suite so it can compare both execution modes.
+
 ## Observer overhead
 
-[Download the measured medians](overhead.csv) across 114 sandbox runs.
+The target compiles as C++20 with exceptions disabled. The optimized
+Debian 13 arm64 build with GCC 14.2 linked only libc and the Linux loader.
+Check your build with `readelf -d bazel-bin/observer` since toolchains vary.
+
+The [implementation comparison](comparison.csv) measured 60 no-op tests per
+variant under Bazel `-c opt`. The lean implementation uses clock_gettime,
+typed durations, RAII descriptors and allocation-free parsing. Median added
+CPU time was 0.264 ms, compared with 0.269 ms for v0.1.0 and 0.526 ms for
+the experimental C++20 build using steady_clock and exceptions. The 0.005 ms
+difference from C is within measurement noise.
+
+### Historical polling comparison
+
+[Measured medians](overhead.csv) across 114 sandbox runs of the original C
+implementations. The current observer retains the 500 ms policy.
 
 Run `./profile` for the current observer. To compare the former 2 ms
 minimum and 200 ms early wakeup, build the previous observer first.
@@ -89,14 +122,14 @@ for an estimate of overhead. Small samples are sensitive to scheduling.
 | Case | Observer | Runs | Wall ms | CPU ms | Peak RSS KiB | Blocks in | Blocks out | Voluntary switches | Involuntary switches |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | near | none | 3 | 1003.309 | 1.069 | 1320.0 | 0.0 | 0.0 | 2.0 | 0.0 |
-| near | 2 | ms | 3 | 1007.047 | 14.061 | 1320.0 | 0.0 | 8.0 | 410.0 | 0.0 |
-| near | 500 | ms | 3 | 1006.989 | 2.445 | 1320.0 | 0.0 | 8.0 | 6.0 | 0.0 |
+| near | 2 ms | 3 | 1007.047 | 14.061 | 1320.0 | 0.0 | 8.0 | 410.0 | 0.0 |
+| near | 500 ms | 3 | 1006.989 | 2.445 | 1320.0 | 0.0 | 8.0 | 6.0 | 0.0 |
 | noop | none | 30 | 0.214 | 0.177 | 1160.0 | 0.0 | 0.0 | 1.0 | 0.0 |
-| noop | 2 | ms | 30 | 0.51 | 0.481 | 1268.0 | 0.0 | 0.0 | 3.0 | 0.0 |
-| noop | 500 | ms | 30 | 0.503 | 0.473 | 1268.0 | 0.0 | 0.0 | 3.0 | 0.0 |
+| noop | 2 ms | 30 | 0.51 | 0.481 | 1268.0 | 0.0 | 0.0 | 3.0 | 0.0 |
+| noop | 500 ms | 30 | 0.503 | 0.473 | 1268.0 | 0.0 | 0.0 | 3.0 | 0.0 |
 | idle | none | 5 | 1005.801 | 1.071 | 1320.0 | 0.0 | 0.0 | 2.0 | 0.0 |
-| idle | 2 | ms | 5 | 1005.076 | 1.978 | 1320.0 | 0.0 | 0.0 | 4.0 | 0.0 |
-| idle | 500 | ms | 5 | 1005.206 | 2.044 | 1332.0 | 0.0 | 0.0 | 4.0 | 0.0 |
+| idle | 2 ms | 5 | 1005.076 | 1.978 | 1320.0 | 0.0 | 0.0 | 4.0 | 0.0 |
+| idle | 500 ms | 5 | 1005.206 | 2.044 | 1332.0 | 0.0 | 0.0 | 4.0 | 0.0 |
 
 Peak RSS is the largest individual process peak. Voluntary context switches
 include blocking waits. They help show polling cost, but cannot count hardware
@@ -111,15 +144,15 @@ Medians of three runs per target. See [raw measurements](results.jsonl).
 
 | Target | Wall s | CPU s | Peak MiB | Result |
 | --- | ---: | ---: | ---: | --- |
-| `//:late_success` | 0.268 | 5.084 | 4.61 | CPU |
-| `//:baseline` | 0.418 | 0.417 | 5.77 | PASS |
-| `//:paced` | 6.068 | 0.420 | 6.25 | PASS |
-| `//:sleeping` | 6.011 | 0.018 | 5.84 | PASS |
-| `//:cpu_over` | 5.025 | 5.057 | 6.39 | CPU |
-| `//:medium_cpu` | 3.265 | 6.521 | 6.23 | PASS |
-| `//:memory_over` | 0.041 | 0.035 | 256.00 | MEMORY |
-| `//:medium_memory` | 0.073 | 0.076 | 293.30 | PASS |
-| `//:ordinary_failure` | 0.008 | 0.015 | 5.71 | FAIL |
+| `//:late_success` | 0.266 | 5.084 | 4.59 | CPU |
+| `//:baseline` | 0.416 | 0.417 | 5.87 | PASS |
+| `//:paced` | 6.092 | 0.419 | 5.64 | PASS |
+| `//:sleeping` | 6.015 | 0.023 | 5.80 | PASS |
+| `//:cpu_over` | 5.003 | 5.029 | 6.11 | CPU |
+| `//:medium_cpu` | 3.260 | 6.518 | 6.00 | PASS |
+| `//:memory_over` | 0.029 | 0.030 | 256.00 | MEMORY |
+| `//:medium_memory` | 0.020 | 0.030 | 294.23 | PASS |
+| `//:ordinary_failure` | 0.010 | 0.016 | 5.38 | FAIL |
 
 The late_success fixture starts with about 190 ms left and burns 260 ms.
 The child exits zero before the first timer expires. The final cpu.stat
