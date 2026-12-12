@@ -1,7 +1,7 @@
 # Bazel test budgets on Linux
 
 Bazel creates a cgroup for each Linux sandbox and enforces the memory limit
-and CPU rate. A [read-only observer](budget.py) runs inside the sandbox via
+and CPU rate. A [read-only observer](observer.c) runs inside the sandbox via
 `--run_under`. It checks the kernel settings before launching the test,
 enforces a cumulative CPU budget and checks for OOM kills before returning.
 
@@ -20,7 +20,7 @@ in sync with intentional policy changes.
 The public executable target is `@test_budgets//:observer`. Import this module
 with a pinned Bzlmod override and pass that label to `--run_under`. Copy the
 resource flags from [.bazelrc](.bazelrc) into the consuming workspace. Bazel
-does not load a dependency’s rc file. The observer requires /usr/bin/python3.
+does not load a dependency’s rc file. The observer builds with the Linux C toolchain and requires pidfd_open.
 
 ## Try it
 
@@ -50,8 +50,11 @@ on success. Wall time covers execution after preflight, excluding the build.
   limit, or enabled swap. Try `./test --default_test_resources=memory=512 //:baseline`.
   The baseline should fail before launch. The path check assumes Bazel 9.3.0's
   naming convention. Parent cgroups can impose tighter constraints.
-- The observer samples aggregate `cpu.stat` every 20 ms, including sandbox
-  startup and its own CPU use. It signals the test process group on overrun
+- The observer waits on a process file descriptor for immediate exit
+  notification. It schedules CPU checks from the remaining budget and
+  configured core quota, allowing two 100 ms periods for bursts. Within
+  that margin it polls every 2 ms. Aggregate CPU includes sandbox setup
+  and the observer itself. It signals the test process group on overrun
   and checks CPU again on exit. Polling can overshoot. Detached workers can
   escape the signal, so final cleanup relies on Bazel's sandbox.
 - The kernel enforces `memory.max`. Any `oom_kill` in `memory.events` fails
@@ -62,20 +65,48 @@ on success. Wall time covers execution after preflight, excluding the build.
   tests and does not cover remote execution, containers or aggregation across
   shards and retries. Experimental flags can change across Bazel versions.
 
+## Observer overhead
+
+Run `./profile` to compare unwrapped and observed tests. To include the
+previous implementation, run the following from this checkout. Keep the
+comparison script in the workspace because the sandbox hides host /tmp.
+
+```sh
+git show 4136790:budget.py > previous.py
+chmod +x previous.py
+./profile previous.py
+```
+
+[measure.c](measure.c) times fork to exit inside each fresh Linux sandbox.
+It uses wait4 for child tree CPU time and the largest individual process's
+peak RSS. This excludes the harness, Bazel analysis, compilation and sandbox
+setup. RSS is not aggregate cgroup memory. The no-op uses /bin/true and the
+idle case sleeps for one second. Results below are medians on the same VM.
+The difference between each wrapped and unwrapped median estimates overhead.
+
+| Case | Observer | Runs | Wall ms | CPU ms | Peak RSS KiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| noop | none | 30 | 0.216 | 0.182 | 1160.0 |
+| noop | Python | 30 | 32.741 | 12.262 | 11316.0 |
+| noop | C | 30 | 0.474 | 0.465 | 1268.0 |
+| idle | none | 5 | 1002.074 | 1.214 | 1316.0 |
+| idle | Python | 5 | 1040.612 | 39.345 | 11316.0 |
+| idle | C | 5 | 1006.349 | 2.063 | 1320.0 |
+
 ## VM measurements
 
 Medians of three runs per target. See [raw measurements](results.jsonl).
 
 | Target | Wall s | CPU s | Peak MiB | Result |
 | --- | ---: | ---: | ---: | --- |
-| `//:baseline` | 0.431 | 0.431 | 10.33 | PASS |
-| `//:paced` | 6.069 | 0.489 | 10.31 | PASS |
-| `//:sleeping` | 6.028 | 0.087 | 10.27 | PASS |
-| `//:cpu_over` | 4.954 | 5.015 | 11.01 | CPU |
-| `//:medium_cpu` | 2.727 | 5.450 | 10.68 | PASS |
-| `//:memory_over` | 0.044 | 0.052 | 256.00 | MEMORY |
-| `//:medium_memory` | 0.043 | 0.051 | 298.48 | PASS |
-| `//:ordinary_failure` | 0.021 | 0.025 | 10.45 | FAIL |
+| `//:baseline` | 0.410 | 0.419 | 5.62 | PASS |
+| `//:paced` | 6.067 | 0.421 | 5.55 | PASS |
+| `//:sleeping` | 6.013 | 0.022 | 5.59 | PASS |
+| `//:cpu_over` | 4.981 | 5.002 | 6.35 | CPU |
+| `//:medium_cpu` | 2.722 | 5.418 | 6.20 | PASS |
+| `//:memory_over` | 0.022 | 0.028 | 256.00 | MEMORY |
+| `//:medium_memory` | 0.016 | 0.025 | 294.52 | PASS |
+| `//:ordinary_failure` | 0.006 | 0.017 | 6.12 | FAIL |
 
 The paced case adds sleeps to the baseline work. Two workers each requesting
 2.7 CPU-seconds exceed the small budget and finish under medium. The memory

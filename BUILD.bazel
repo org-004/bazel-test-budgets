@@ -1,4 +1,4 @@
-load(":observer.bzl", "observer")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load(":tests.bzl", "fixture_test")
 
 [fixture_test(
@@ -33,8 +33,28 @@ fixture_test(
     size = "medium",
 )
 
-observer(
+cc_binary(
     name = "observer",
-    src = "budget.py",
+    srcs = ["observer.c"],
     visibility = ["//visibility:public"],
+)
+
+fixture_test(
+    name = "noop",
+    size = "small",
+    src = "noop.sh",
+    tags = ["manual"],
+)
+
+fixture_test(
+    name = "idle",
+    size = "small",
+    src = "idle.sh",
+    tags = ["manual"],
+)
+
+cc_binary(
+    name = "measure",
+    srcs = ["measure.c"],
+    tags = ["manual"],
 )
