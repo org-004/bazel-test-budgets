@@ -1,0 +1,51 @@
+#!/usr/bin/python3
+"""Check observed results, including the three deliberately failing targets."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+expected = {
+    "baseline": "PASS",
+    "throttled": "PASS",
+    "sleeping": "PASS",
+    "cpu_over": "CPU",
+    "medium_cpu": "PASS",
+    "memory_over": "MEMORY",
+    "ordinary_failure": "FAIL",
+}
+
+
+def check():
+    result = subprocess.run(
+        ["./test", "//..."],
+        check=False,
+        cwd=Path(__file__).resolve().parent,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    rows = {}
+    for line in result.stdout.splitlines():
+        if line.startswith("BUDGET "):
+            row = json.loads(line[7:])
+            rows[row["target"].split(":")[-1]] = row
+    if result.returncode != 3 or {k: v["outcome"] for k, v in rows.items()} != expected:
+        sys.exit(result.stdout)
+    fast, slow = rows["baseline"], rows["throttled"]
+    if not (
+        slow["wall_s"] > 5
+        and abs(fast["cpu_s"] - slow["cpu_s"]) < 0.1
+        and rows["cpu_over"]["cpu_s"] > 5
+        and rows["medium_cpu"]["cpu_s"] > 5
+        and rows["memory_over"]["oom_kills"]
+        and rows["ordinary_failure"]["exit"] == 7
+    ):
+        sys.exit(result.stdout)
+    for name in expected:
+        print(json.dumps(rows[name]), flush=True)
+
+
+for _ in range(int(sys.argv[1]) if len(sys.argv) > 1 else 1):
+    check()

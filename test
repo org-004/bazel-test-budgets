@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+exec sudo systemd-run --quiet --wait --pipe --collect --uid="$(id -un)" \
+    --working-directory="$PWD" -p Delegate=yes -p DelegateSubgroup=runner \
+    bash -ec '
+        base=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+        echo "+cpu +memory" > "$base/../cgroup.subtree_control"
+        exec bazel --batch test --strategy=TestRunner=local --nocache_test_results \
+            --run_under="$PWD/budget.py" --test_output=all --keep_going "$@"
+    ' bash "$@"

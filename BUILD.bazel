@@ -1,0 +1,29 @@
+load(":tests.bzl", "fixture_test")
+
+[fixture_test(
+    name = case,
+    size = "small",
+) for case in [
+    "baseline",
+    "cpu_over",
+    "memory_over",
+    "sleeping",
+    "ordinary_failure",
+]]
+
+fixture_test(
+    name = "medium_cpu",
+    size = "medium",
+)
+
+fixture_test(
+    name = "throttled",
+    size = "small",
+    throttle = True,
+)
+
+fixture_test(
+    name = "hang",
+    size = "small",
+    tags = ["manual"],
+)
