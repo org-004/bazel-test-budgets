@@ -8,11 +8,12 @@ from pathlib import Path
 
 expected = {
     "baseline": "PASS",
-    "throttled": "PASS",
+    "paced": "PASS",
     "sleeping": "PASS",
     "cpu_over": "CPU",
     "medium_cpu": "PASS",
     "memory_over": "MEMORY",
+    "medium_memory": "PASS",
     "ordinary_failure": "FAIL",
 }
 
@@ -28,18 +29,21 @@ def check():
     )
     rows = {}
     for line in result.stdout.splitlines():
-        if line.startswith("BUDGET "):
+        if line.startswith("BUDGET {"):
             row = json.loads(line[7:])
             rows[row["target"].split(":")[-1]] = row
     if result.returncode != 3 or {k: v["outcome"] for k, v in rows.items()} != expected:
         sys.exit(result.stdout)
-    fast, slow = rows["baseline"], rows["throttled"]
+    fast, slow = rows["baseline"], rows["paced"]
     if not (
         slow["wall_s"] > 5
         and abs(fast["cpu_s"] - slow["cpu_s"]) < 0.1
         and rows["cpu_over"]["cpu_s"] > 5
+        and rows["cpu_over"]["exit"] == -9
+        and rows["medium_memory"]["peak_mib"] > 256
         and rows["medium_cpu"]["cpu_s"] > 5
         and rows["memory_over"]["oom_kills"]
+        and rows["memory_over"]["exit"] == 0
         and rows["ordinary_failure"]["exit"] == 7
     ):
         sys.exit(result.stdout)

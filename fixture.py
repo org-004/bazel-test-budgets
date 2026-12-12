@@ -11,7 +11,11 @@ def burn(seconds):
         sum(range(1000))
 
 
-if case in ("baseline", "throttled"):
+if case == "paced":
+    for _ in range(40):
+        burn(0.01)
+        time.sleep(0.14)
+elif case == "baseline":
     burn(0.4)
 elif case == "hang":
     time.sleep(120)
@@ -24,13 +28,13 @@ elif case in ("cpu_over", "medium_cpu"):
             os._exit(0)
     for _ in range(2):
         assert os.wait()[1] == 0
-elif case == "memory_over":
+elif case in ("memory_over", "medium_memory"):
     # Each process fits separately. Together they exceed the small budget.
     hold = bytearray(144 << 20)
     if not os.fork():
         extra = bytearray(144 << 20)
         os._exit(0)
-    assert os.wait()[1] == 0
+    os.wait()  # Deliberately ignore a killed worker. The observer must catch it.
 elif case == "ordinary_failure":
     raise SystemExit(7)
 else:

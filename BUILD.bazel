@@ -17,13 +17,17 @@ fixture_test(
 )
 
 fixture_test(
-    name = "throttled",
+    name = "paced",
     size = "small",
-    throttle = True,
 )
 
 fixture_test(
     name = "hang",
     size = "small",
     tags = ["manual"],
+)
+
+fixture_test(
+    name = "medium_memory",
+    size = "medium",
 )

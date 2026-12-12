@@ -1,59 +1,61 @@
 # Bazel test budgets on Linux
 
-Declare a test's size in BUILD.bazel. The local runner reads Bazel's `TEST_SIZE`
-and gives each test invocation a fresh cgroup v2. All its workers share one
-CPU budget and one memory limit. Bazel still enforces the elapsed time limit.
+Bazel creates a cgroup for each Linux sandbox and enforces the memory limit
+and CPU rate. A [read-only observer](budget.py) runs inside the sandbox via
+`--run_under`. It checks the kernel settings before launching the test,
+enforces a cumulative CPU budget and checks for OOM kills before returning.
 
-| Size | CPU seconds | Memory | Default Bazel timeout |
-| --- | ---: | ---: | ---: |
-| small | 5 | 256 MiB | 60 s |
-| medium | 60 | 1 GiB | 300 s |
-| large | 600 | 4 GiB | 900 s |
-| enormous | 3600 | 16 GiB | 3600 s |
+| Size | CPU seconds | Max cores | Memory | Default Bazel timeout |
+| --- | ---: | ---: | ---: | ---: |
+| small | 5 | 1 | 256 MiB | 60 s |
+| medium | 60 | 2 | 1 GiB | 300 s |
+| large | 600 | 3 | 4 GiB | 900 s |
+| enormous | 3600 | 4 | 16 GiB | 3600 s |
 
-These are experimental budgets. The fixtures exercise small and medium.
+These budgets are experimental. The fixtures exercise small and medium.
+[.bazelrc](.bazelrc) sets the native resource requests by size and enforces
+them for TestRunner actions. Keep the observer's independent expectations
+in sync with intentional policy changes.
 
 ## Try it
 
-Use a trusted Linux checkout with systemd supporting DelegateSubgroup,
-cgroup v2 with CPU and memory controllers, Python 3, Bazelisk on the system
-PATH and sudo access. Tested on Debian 13 arm64, Linux 6.12 and Bazel 9.3.0.
+Tested on Debian 13 arm64, Linux 6.12 and Bazel 9.3.0. Requires Linux sandbox
+support, systemd with DelegateSubgroup, cgroup v2 with CPU and memory
+controllers, Python 3, Bazelisk on the system PATH and sudo access.
 
 ```sh
 ./test //:baseline
-./test --test_size_filters=small //:baseline //:throttled
-./benchmark 3 > results.jsonl
-./test //:hang  # separate manual probe, expect TIMEOUT after one minute
+./benchmark 3 > /tmp/results.jsonl
+./test //:hang  # optional manual probe, expect TIMEOUT after one minute
 ```
 
 The launcher uses sudo to start a temporary systemd service. Bazel and the
-tests run as the invoking user. The service delegates a subtree to that user.
-The runner enables the controllers there, outside the test groups. It uses
-local execution, batch mode and uncached test results. Plain `bazel test`
-bypasses the monitor.
+tests run as the invoking user. The launcher enables the delegated controllers
+outside the sandbox. The observer requires a read-only cgroup mount inside.
+Use `./test` for enforcement. Plain `bazel test` omits the observer.
 
-The benchmark checks seven targets per run. Three intentionally fail, so
-`./test //...` should exit 3. The benchmark checks the Bazel exit code,
-each outcome and resource measurements, then exits zero on success.
-Each JSON line describes one test invocation. Wall time excludes the Bazel
-build and service startup.
+The benchmark expects Bazel exit 3 because three targets deliberately fail.
+It checks all eight outcomes and selected measurements, then returns zero
+on success. Wall time covers execution after preflight, excluding the build.
 
-## How it works
+## Failure modes
 
-- [budget.py](budget.py) runs via Bazel's `--run_under`. The child joins its
-  group before exec. The monitor stays outside and polls `cpu.stat` every
-  20 ms. It kills the group on overrun and checks the final reading too.
-  Concurrent workers and scheduling delays can increase overshoot.
-- The kernel enforces `memory.max` with swap disabled. The monitor reads
-  `memory.peak` and detects OOM kills through `memory.events`. An allocation
-  that fails without an OOM kill can surface as an ordinary test failure.
-- The throttling fixture sets `cpu.max` to 5 ms per 100 ms to simulate
-  scarce CPU. Waiting consumes no CPU budget. Severe starvation can still
-  trigger Bazel's wall timeout.
-- This prototype assumes trusted tests. They share the runner's user and
-  can change delegated controls. It doesn't implement lint, remote execution
-  or aggregation across shards and retries. A Bazel timeout can terminate
-  the monitor before it emits a record.
+- Missing delegation can silently leave native limits unset. The observer
+  rejects an unexpected sandbox path, writable mount, wrong CPU or memory
+  limit, or enabled swap. Try `./test --default_test_resources=memory=512 //:baseline`.
+  The baseline should fail before launch. The path check assumes Bazel 9.3.0's
+  naming convention. Parent cgroups can impose tighter constraints.
+- The observer samples aggregate `cpu.stat` every 20 ms, including sandbox
+  startup and its own CPU use. It signals the test process group on overrun
+  and checks CPU again on exit. Polling can overshoot. Detached workers can
+  escape the signal, so final cleanup relies on Bazel's sandbox.
+- The kernel enforces `memory.max`. Any `oom_kill` in `memory.events` fails
+  the test even if the parent ignores a worker's death. The observer shares
+  the limit. If it dies first, Bazel can fail without a structured report.
+  Handled allocation errors without an OOM kill aren't classified as OOM.
+- Limits apply per sandbox invocation. This experiment assumes trusted local
+  tests and does not cover remote execution, containers or aggregation across
+  shards and retries. Experimental flags can change across Bazel versions.
 
 ## VM measurements
 
@@ -61,20 +63,17 @@ Medians of three runs per target. See [raw measurements](results.jsonl).
 
 | Target | Wall s | CPU s | Peak MiB | Result |
 | --- | ---: | ---: | ---: | --- |
-| `//:baseline` | 0.434 | 0.407 | 2.98 | PASS |
-| `//:throttled` | 8.124 | 0.414 | 2.98 | PASS |
-| `//:sleeping` | 6.031 | 0.013 | 2.98 | PASS |
-| `//:cpu_over` | 2.530 | 5.025 | 3.76 | CPU |
-| `//:medium_cpu` | 2.739 | 5.408 | 3.80 | PASS |
-| `//:memory_over` | 0.040 | 0.020 | 256.00 | MEMORY |
-| `//:ordinary_failure` | 0.030 | 0.007 | 2.99 | FAIL |
+| `//:baseline` | 0.431 | 0.431 | 10.33 | PASS |
+| `//:paced` | 6.069 | 0.489 | 10.31 | PASS |
+| `//:sleeping` | 6.028 | 0.087 | 10.27 | PASS |
+| `//:cpu_over` | 4.954 | 5.015 | 11.01 | CPU |
+| `//:medium_cpu` | 2.727 | 5.450 | 10.68 | PASS |
+| `//:memory_over` | 0.044 | 0.052 | 256.00 | MEMORY |
+| `//:medium_memory` | 0.043 | 0.051 | 298.48 | PASS |
+| `//:ordinary_failure` | 0.021 | 0.025 | 10.45 | FAIL |
 
-The baseline and throttled targets burn 0.4 CPU-seconds each. Both passed
-even though the throttled run took over five seconds of elapsed time.
-Two workers burning 2.7 CPU-seconds each exceeded the shared small budget
-and passed under medium. The memory fixture held 144 MiB in the parent and
-allocated another 144 MiB in its child. The kernel killed the group.
-The ordinary failure preserved exit code 7.
-
-The six-second sleep passed. A separate run of `./test //:hang`, which
-requests a 120-second sleep, reported `TIMEOUT in 60.0s`.
+The paced case adds sleeps to the baseline work. Two workers each requesting
+2.7 CPU-seconds exceed the small budget and finish under medium. The memory
+fixture holds 144 MiB in the parent and allocates another 144 MiB in a child.
+The parent returns success even if the child dies. The observer caught the
+OOM kill in all three small runs. The medium runs completed without a kill.

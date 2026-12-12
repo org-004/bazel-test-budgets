@@ -1,94 +1,94 @@
 #!/usr/bin/python3
-"""Local Bazel --run_under wrapper. The monitor stays outside the test cgroup."""
+"""Check Bazel's native Linux sandbox limits without writing cgroup files."""
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
-import uuid
 from pathlib import Path
 
-# CPU seconds, MiB
+# Independent expectations for CPU seconds, memory MiB and concurrent CPUs.
 LIMITS = {
-    "small": (5, 256),
-    "medium": (60, 1024),
-    "large": (600, 4096),
-    "enormous": (3600, 16384),
+    "small": (5, 256, 1),
+    "medium": (60, 1024, 2),
+    "large": (600, 4096, 3),
+    "enormous": (3600, 16384, 4),
 }
 
 
-def read_stats(path):
+def counters(path):
     return {
         k: int(v) for k, v in (line.split() for line in path.read_text().splitlines())
     }
 
 
+def verify(mib, cores):
+    entry = next(
+        line
+        for line in Path("/proc/self/cgroup").read_text().splitlines()
+        if line.startswith("0::/")
+    )
+    group = Path("/sys/fs/cgroup") / entry[4:]
+    if not group.match("blaze_*_spawns.slice/sandbox_*.scope"):
+        raise ValueError("missing Bazel sandbox cgroup (check delegation)")
+    if not os.statvfs(group).f_flag & os.ST_RDONLY:
+        raise ValueError("sandbox has writable cgroup access")
+    for name, expected in [("memory.max", mib << 20), ("memory.swap.max", 0)]:
+        actual = (group / name).read_text().strip()
+        if actual != str(expected):
+            raise ValueError(f"{name} expected {expected}, got {actual}")
+    quota, period = (group / "cpu.max").read_text().split()
+    if quota == "max" or int(quota) != cores * int(period):
+        raise ValueError(f"cpu.max expected {cores} cores, got {quota} {period}")
+    return group
+
+
 def run():
     size = os.environ["TEST_SIZE"]
-    seconds, mib = LIMITS[size]
-    current = Path(
-        "/sys/fs/cgroup" + Path("/proc/self/cgroup").read_text().strip().split("::")[1]
-    )
-    if current.name != "runner":
-        raise RuntimeError("Run in a delegated service using ./test")
-    group = current.parent / ("test-" + uuid.uuid4().hex)
-    group.mkdir()
+    seconds, mib, cores = LIMITS[size]
+    group = verify(mib, cores)
 
-    def enter():
-        (group / "cgroup.procs").write_text("0")
+    def usage():
+        return counters(group / "cpu.stat")["usage_usec"]
 
-    try:
-        (group / "memory.max").write_text(str(mib << 20))
-        (group / "memory.swap.max").write_text("0")
-        (group / "memory.oom.group").write_text("1")
-        if os.getenv("BENCH_THROTTLE") == "1":
-            (group / "cpu.max").write_text("5000 100000")
-        start = time.monotonic()
-        with subprocess.Popen(sys.argv[1:], preexec_fn=enter) as proc:  # noqa: PLW1509 - single-threaded monitor
-            while proc.poll() is None:
-                if read_stats(group / "cpu.stat")["usage_usec"] > seconds * 1000000:
-                    (group / "cgroup.kill").write_text("1")
-                    break
-                time.sleep(0.02)
-            code = proc.wait()
-        elapsed = time.monotonic() - start
-        stats = read_stats(group / "cpu.stat")
-        cpu = stats["usage_usec"] / 1000000
-        peak = int((group / "memory.peak").read_text()) / (1 << 20)
-        oom = read_stats(group / "memory.events")["oom_kill"]
-        outcome = "FAIL" if code else "PASS"
-        if oom:
-            outcome = "MEMORY"
-        elif cpu > seconds:
-            outcome = "CPU"
-        print(
-            "BUDGET",
-            json.dumps(
-                {
-                    "target": os.environ["TEST_TARGET"],
-                    "size": size,
-                    "wall_s": round(elapsed, 3),
-                    "cpu_s": cpu,
-                    "peak_mib": round(peak, 2),
-                    "oom_kills": oom,
-                    "exit": code,
-                    "outcome": outcome,
-                }
-            ),
-            flush=True,
-        )
-        return (
-            1 if outcome in ("MEMORY", "CPU") else (code if code >= 0 else 128 - code)
-        )
-    finally:
-        (group / "cgroup.kill").write_text("1")
-        for _ in range(100):
-            if not read_stats(group / "cgroup.events")["populated"]:
+    start = time.monotonic()
+    # The sandbox is fresh per invocation. Count setup and observer CPU too.
+    with subprocess.Popen(sys.argv[1:], start_new_session=True) as proc:
+        while proc.poll() is None:
+            if usage() > seconds * 1_000_000:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 break
-            time.sleep(0.01)
-        group.rmdir()
+            time.sleep(0.02)
+        code = proc.wait()
+    cpu = usage() / 1_000_000
+    peak = int((group / "memory.peak").read_text()) / (1 << 20)
+    oom = counters(group / "memory.events")["oom_kill"]
+    outcome = "FAIL" if code else "PASS"
+    if oom:
+        outcome = "MEMORY"
+    elif cpu > seconds:
+        outcome = "CPU"
+    report = {
+        "target": os.environ["TEST_TARGET"],
+        "size": size,
+        "wall_s": round(time.monotonic() - start, 3),
+        "cpu_s": cpu,
+        "peak_mib": round(peak, 2),
+        "oom_kills": oom,
+        "exit": code,
+        "outcome": outcome,
+    }
+    print("BUDGET", json.dumps(report), flush=True)
+    return 1 if outcome in ("CPU", "MEMORY") else (code if code >= 0 else 128 - code)
 
 
 if __name__ == "__main__":
-    sys.exit(run())
+    try:
+        sys.exit(run())
+    except (OSError, KeyError, ValueError, StopIteration) as error:
+        sys.exit(f"BUDGET INFRASTRUCTURE ERROR: {error}")
