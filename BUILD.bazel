@@ -1,3 +1,4 @@
+load(":observer.bzl", "observer")
 load(":tests.bzl", "fixture_test")
 
 [fixture_test(
@@ -30,4 +31,10 @@ fixture_test(
 fixture_test(
     name = "medium_memory",
     size = "medium",
+)
+
+observer(
+    name = "observer",
+    src = "budget.py",
+    visibility = ["//visibility:public"],
 )

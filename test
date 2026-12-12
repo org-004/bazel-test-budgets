@@ -6,5 +6,5 @@ exec sudo systemd-run --quiet --wait --pipe --collect --uid="$(id -un)" \
     bash -ec '
         base=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
         echo "+cpu +memory" > "$base/../cgroup.subtree_control"
-        exec bazel --batch test --run_under="$PWD/budget.py" "$@"
+        exec bazel --batch test --run_under=//:observer "$@"
     ' bash "$@"

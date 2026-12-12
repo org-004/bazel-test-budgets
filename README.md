@@ -17,6 +17,11 @@ These budgets are experimental. The fixtures exercise small and medium.
 them for TestRunner actions. Keep the observer's independent expectations
 in sync with intentional policy changes.
 
+The public executable target is `@test_budgets//:observer`. Import this module
+with a pinned Bzlmod override and pass that label to `--run_under`. Copy the
+resource flags from [.bazelrc](.bazelrc) into the consuming workspace. Bazel
+does not load a dependency’s rc file. The observer requires /usr/bin/python3.
+
 ## Try it
 
 Tested on Debian 13 arm64, Linux 6.12 and Bazel 9.3.0. Requires Linux sandbox
